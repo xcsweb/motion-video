@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-04T11:19:04.399911+00:00",
+  "inputDirectory": "assets/input",
+  "note": "Review contact sheets, then mark selected ranges and important photos. No original media is modified.",
+  "count": 0,
+  "assets": [],
+  "missingRequiredInput": true,
+  "nextStep": "Upload 1-3 person clips or 5-10 person images and 8-20 memory photos to assets/input, then rerun."
+}
