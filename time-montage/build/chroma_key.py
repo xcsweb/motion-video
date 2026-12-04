@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Green-screen keying with despill, alpha edge cleanup and visual QA.
 
-Video output is VP9/WebM with alpha (yuva420p), seekable in Chromium and usable
-as a `type: video, transparent: true` segment. Image output is transparent PNG.
+Video output is QuickTime/MOV with alpha (qtrle/argb), usable in editing apps.
+Use --png-sequence for the deterministic renderer. Image output is RGBA PNG.
 
 Examples:
   python build/chroma_key.py --input assets/input/take01.mp4 \
-    --out assets/normalized/take01_alpha.webm --sample out/qa/keying/take01.jpg
+    --out assets/normalized/take01_alpha.mov --sample out/qa/keying/take01.jpg
+  python build/chroma_key.py --input assets/input/take01.mp4 \
+    --out assets/normalized/take01_alpha --png-sequence --fps 30
   python build/chroma_key.py --input assets/input/portrait.jpg \
     --out assets/photos/person_cutout.png --photo
+
+Note: this FFmpeg build was observed to drop WebM alpha. WebM output is therefore
+rejected explicitly; verify hair/edges with --sample before keying a whole take.
 """
 from __future__ import annotations
 
@@ -123,11 +128,18 @@ def process_video(args):
     if args.png_sequence:
         return process_png_sequence(args,cap,fps)
     if width%2 or height%2: raise SystemExit("Output/crop dimensions must be even for video output")
+    if args.out.suffix.lower() == ".webm":
+        raise SystemExit("This FFmpeg build drops WebM alpha; use .mov (qtrle) or --png-sequence")
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.out.suffix.lower() == ".mov":
+        codec, pix_fmt = "qtrle", "argb"
+    elif args.out.suffix.lower() == ".mkv":
+        codec, pix_fmt = "ffv1", "bgra"
+    else:
+        raise SystemExit("Video output must be .mov, .mkv, or a directory with --png-sequence")
     command = ["ffmpeg","-y","-hide_banner","-loglevel","warning",
         "-f","rawvideo","-pix_fmt","bgra","-s",f"{width}x{height}","-r",str(fps),"-i","-",
-        "-an","-c:v","libvpx-vp9","-crf","24","-b:v","0","-pix_fmt","yuva420p",
-        "-auto-alt-ref","0","-row-mt","1",str(args.out)]
+        "-an","-c:v",codec,"-pix_fmt",pix_fmt,str(args.out)]
     proc = subprocess.Popen(command, stdin=subprocess.PIPE)
     sample_times = {float(x) for x in args.sample_times.split(",")} if args.sample_times else {1.0,3.0}
     saved = set(); count=0; report=[]

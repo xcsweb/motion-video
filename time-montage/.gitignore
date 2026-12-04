@@ -6,7 +6,11 @@ assets/photos/*
 assets/audio/*
 !assets/audio/.gitkeep
 out/
-projects/
+projects/*
+!projects/orbit_layout/
+projects/orbit_layout/*
+!projects/orbit_layout/orbit.forma
+!projects/orbit_layout/README.md
 config/assets.manifest.json
 __pycache__/
 *.pyc

@@ -1,0 +1,7 @@
+units("m")
+card = box(0.24, 0.012, 0.18)
+  | mat("photo_card", color=(0.82, 0.86, 0.95), metallic=0.05, roughness=0.55)
+  | radial(24, r=1.35, axis=z)
+  | rot(0, 0, 0)
+stage = cyl(0.42, 1.72, segs=24)
+  | mat("actor_volume_reference", color=(0.12, 0.22, 0.48), roughness=0.8)
