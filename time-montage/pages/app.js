@@ -183,8 +183,37 @@
     const expected = photos.count;
     if (expected != null && expected !== items.length) console.warn(`Photo count ${items.length} != ${expected}`);
     const motion = photos.motion || {};
-    const pulse = 1+(motion.speedPulse ?? 1.9)*smooth((t-(motion.accelAt ?? 14.1))/.5)*(1-smooth((t-(motion.settleAt ?? 15.8))/.6));
-    const elapsed = Math.max(0,t-(photos.motionStart ?? 6.55));
+    const elapsed = Math.max(0,t-(photos.motionStart ?? 6.62));
+    const pulse = 1+(motion.speedPulse ?? 1.45)*smooth((t-(motion.accelAt ?? 13.8))/.45)*(1-smooth((t-(motion.settleAt ?? 15.55))/.55));
+    const settle = 1-smooth((t-(photos.settleStart ?? 15.75))/.75);
+    if (photos.mode === 'orbital') {
+      const o = photos.orbit || {};
+      const direction = o.direction ?? -1;
+      const speed = o.angularSpeed ?? 2.65;
+      const rx = o.radiusX ?? 790, ry = o.radiusY ?? 355;
+      const cx = o.centerX ?? DESIGN_W/2, cy = o.centerY ?? 535;
+      const depthRange = o.depth ?? 1050, focal = o.perspective ?? 900;
+      const tilt = o.depthTilt ?? .24;
+      return items.map((photo,i) => {
+        const d = photoData(photo,i);
+        const phase = d.angle;
+        const a = phase + direction*elapsed*speed*pulse;
+        // sin(a)>0 is the near half of the orbit: larger, lower and faster.
+        const depth = Math.sin(a);
+        const cameraZ = depth*depthRange;
+        const perspective = focal/(focal+cameraZ);
+        const x = cx + Math.cos(a)*rx*perspective;
+        const y = cy + depth*ry*perspective + Math.cos(a*1.7+d.phase)*20*perspective;
+        const baseW = (205+(i%4)*27)*1.3*(o.photoScale ?? 1.12);
+        const w = baseW*perspective*(.9+d.z/9000);
+        const h = w*(.70+(i%3)*.035);
+        const alpha = (.38+.58*clamp((depth+1)/2))*clamp(perspective-.48,0,1)*settle;
+        const speedPx = Math.abs(-Math.sin(a)*rx*speed*pulse*perspective);
+        const blur = clamp(speedPx/95,0,o.maxBlur ?? 13)*(0.45+.55*settle);
+        const rotation = (d.rot*.48 + Math.cos(a)*10 + direction*elapsed*7)*Math.PI/180;
+        return {photo,z:-cameraZ,depth,a,x,y,w,h,alpha,blur,rotation,speedPx,perspective};
+      });
+    }
     return items.map((photo,i) => {
       const d = photoData(photo,i);
       const z = ((d.z+elapsed*d.speed*pulse)%2050)-450;
@@ -194,7 +223,6 @@
       const y = 500+Math.sin(a)*(d.ry*perspective)+Math.cos(elapsed*.4+d.phase)*24*perspective;
       const w = d.size*perspective;
       const alpha = clamp(.22+perspective*.72)*clamp((z+450)/220)*clamp((1600-z)/350);
-      const settle = 1-smooth((t-(photos.settleStart ?? 15.75))/.75);
       return { photo,z,x,y,w,h:w*.74,alpha:alpha*settle,blur:clamp(z/1500)*10+(pulse>1.5?2.4:0),
         rotation:(d.rot+Math.sin(elapsed*.35+d.phase)*10+elapsed*d.spin*.12)*Math.PI/180 };
     });
@@ -202,8 +230,15 @@
 
   function cloud(t, near) {
     const p = timeline.photos || {};
-    if (t < (p.cloudStart ?? 6.45) || t > (p.cloudEnd ?? 16.65)) return;
-    const list = cloudItems(t).filter(i => near ? i.z <= 120 : i.z > 120).sort((a,b) => near ? a.z-b.z : b.z-a.z);
+    if (t < (p.cloudStart ?? 6.62) || t > (p.cloudEnd ?? 16.65)) return;
+    let list = cloudItems(t);
+    if (p.mode === 'orbital') {
+      // Painter's order: far half behind the actor, near half in front.
+      list = list.filter(i => near ? i.depth >= -.08 : i.depth < -.08)
+        .sort((a,b) => near ? a.depth-b.depth : b.depth-a.depth);
+    } else {
+      list = list.filter(i => near ? i.z <= 120 : i.z > 120).sort((a,b) => near ? a.z-b.z : b.z-a.z);
+    }
     for (const item of list) {
       if (item.alpha <= .01 || item.w < 12) continue;
       card(images.get(item.photo.src),item.x,item.y,item.w,item.h,item.rotation,
