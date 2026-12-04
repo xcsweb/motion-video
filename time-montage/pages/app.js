@@ -187,6 +187,25 @@
     };
   }
 
+  function orbitPhotoData(photo, i) {
+    const random = rng(((photo.seed || 17) * 1000003 + i * 7919) >>> 0);
+    return {
+      phase: random() * TAU,
+      radius: .72 + random() * .52,
+      vertical: random() * 2 - 1,
+      depth: .74 + random() * .5,
+      size: .76 + random() * .56,
+      ratio: .69 + random() * .12,
+      tilt: -22 + random() * 44,
+      bank: -7 + random() * 14,
+      rate: .92 + random() * .16,
+      drift: random() * TAU,
+      opacity: .84 + random() * .16,
+      centerX: (random() * 2 - 1) * 155,
+      centerY: (random() * 2 - 1) * 82
+    };
+  }
+
   function card(img, x, y, w, h, rotation, opts = {}) {
     if (!img || img instanceof Promise) return;
     const border = opts.border ?? Math.max(8, w*.045);
@@ -242,7 +261,9 @@
       const [t0,v0] = keys[k], [t1,v1] = keys[k+1];
       pulse = lerp(v0,v1,smooth((t-t0)/Math.max(.001,t1-t0)));
     }
-    const settle = 1-smooth((t-(photos.settleStart ?? 15.75))/.75);
+    const settle = photos.mode === 'orbital'
+      ? 1-smooth((t-15.65)/.8)
+      : 1-smooth((t-(photos.settleStart ?? 15.75))/.75);
     if (photos.mode === 'orbital') {
       const o = photos.orbit || {};
       const direction = o.direction ?? -1;
@@ -251,30 +272,48 @@
       const cx = o.centerX ?? DESIGN_W/2, cy = o.centerY ?? 535;
       const depthRange = o.depth ?? 520, focal = o.perspective ?? 1100;
       const count = Math.max(items.length, photos.instances ?? items.length);
-      const golden = Math.PI*(3-Math.sqrt(5));
+      const travel = orbitTravel(t,photos.motionStart ?? 6.62,o.speedKeys);
+      const speedNow = Math.max(0,pulse);
+      const calm = 1-smooth((t-(o.readabilityStart ?? 15.15))/(o.readabilityDuration ?? 1.1));
+      const envelope = smooth((t-(photos.cloudStart ?? 6.62))/.22)*(1-smooth((t-(photos.cloudEnd ?? 16.65)-.18)/.18));
       return Array.from({length:count},(_,i) => {
         const photo = items[i%items.length];
-        const d = photoData(photo,i);
-        const phase = i/count*TAU + ((i*37)%11-5)*.018;
-        const travel = orbitTravel(t,photos.motionStart ?? 6.62,o.speedKeys);
-        const a = phase + direction*speed*(o.speedKeys ? travel : elapsed*pulse);
-        // sin(a)>0 is the near half: larger, lower and in front of the actor.
+        const d = orbitPhotoData(photo,i);
+        // Independent phases and lanes avoid the evenly-spaced "carousel" look.
+        const phase = d.phase;
+        const a = phase + direction*speed*travel*d.rate;
         const depth = Math.sin(a);
-        const cameraZ = depth*depthRange;
+        const cameraZ = depth*depthRange*d.depth;
         const perspective = focal/(focal-cameraZ);
-        const lane = ((i*golden)%1-.5)*(o.heightSpread ?? 650);
-        const x = cx + Math.cos(a)*rx*perspective;
-        const y = cy + lane*(.78+.22*perspective) + depth*ry*perspective + Math.cos(a*1.7+d.phase)*14*perspective;
-        const baseW = (150+(i%4)*20)*(o.photoScale ?? .95);
+        const lane = d.vertical*(o.heightSpread ?? 650);
+        const radiusJitter = d.radius*(1+.075*Math.sin(a*2.1+d.drift));
+        const organic = smooth((t-6.62)/1.2);
+        const unstableX = Math.sin(t*.43+d.drift)*d.centerX*organic;
+        const unstableY = Math.cos(t*.37+d.drift*1.3)*d.centerY*organic;
+        const x = cx + d.centerX*.35*organic + unstableX
+          + Math.cos(a)*rx*radiusJitter*perspective;
+        const y = cy + lane*(.8+.2*perspective) + depth*ry*perspective
+          + Math.sin(a*1.35+d.drift)*23*perspective + unstableY;
+        const baseW = (132+d.size*66)*(o.photoScale ?? .95);
         const w = baseW*perspective;
-        const h = w*(.70+(i%3)*.035);
-        const envelope = smooth((t-(photos.cloudStart ?? 6.62))/.22)*(1-smooth((t-(photos.cloudEnd ?? 16.65)-.18)/.18));
-        const alpha = (.36+.34*((depth+1)/2))*settle*envelope*(depth>=-.12 ? .58 : .82);
-        const speedPx = Math.abs(-Math.sin(a)*rx*speed*pulse*perspective);
-        const blur = clamp(speedPx/150,0,o.maxBlur ?? 9)*(.5+.5*settle);
-        const streak = clamp(speedPx/850,0,1)*(.35+.45*settle);
-        const rotation = (d.rot*.30 + Math.cos(a)*8 + direction*elapsed*5)*Math.PI/180;
-        return {photo,z:cameraZ,depth,a,x,y,w,h,alpha,blur,streak,rotation,speedPx,perspective};
+        const h = w*d.ratio;
+        const far = (1-depth)*.5;
+        const edgeFade = smooth((Math.abs(x-cx)-160)/280);
+        const faceDistance = Math.sqrt(((x-720)/250)**2+((y-345)/285)**2);
+        const faceKeep = depth > .05 ? lerp(.24,1,smooth((faceDistance-.65)/.75)) : 1;
+        const alpha = (.24+.52*((depth+1)/2))*d.opacity*settle*envelope*faceKeep
+          * (.78+.22*edgeFade)*(depth>=-.12 ? .68 : .88);
+        const velocityX = -Math.sin(a)*rx*radiusJitter*direction*speed*speedNow*d.rate*perspective;
+        const speedPx = Math.abs(velocityX);
+        const directionX = Math.sign(velocityX) || direction;
+        const focus = clamp((speedNow-.28)/1.5)*calm;
+        const depthBlur = far*(o.depthBlur ?? 2.4)*(1-.45*calm);
+        const motionBlur = clamp(speedPx/210,0,o.maxBlur ?? 9)*focus;
+        const blur = depthBlur+motionBlur;
+        const streak = clamp(speedPx/1050,0,1)*focus*.7;
+        const rotation = (d.tilt*.58 + Math.cos(a)*9 + d.bank*Math.sin(a*.7+d.drift)
+          + direction*travel*3.2*d.rate)*Math.PI/180;
+        return {photo,z:cameraZ,depth,a,x,y,w,h,alpha,blur,streak,rotation,speedPx,perspective,directionX};
       });
     }
     return items.map((photo,i) => {
@@ -296,7 +335,7 @@
     const streak = item.streak || 0;
     const ghosts = streak > .08 ? 4 : 1;
     for (let k=ghosts-1;k>=0;k--) {
-      const offset = ghosts === 1 ? 0 : -k*Math.min(58,item.speedPx*.035);
+      const offset = ghosts === 1 ? 0 : -k*Math.min(58,item.speedPx*.035)*(item.directionX ?? 1);
       card(img,item.x+offset,item.y+offset*.055,item.w,item.h,item.rotation,
         {alpha:item.alpha*(ghosts===1?1:.18),blur:item.blur,shadow:item.z<100});
     }
@@ -323,15 +362,16 @@
     const cfg = timeline.finalPhotos || {};
     const start = cfg.start ?? 15.95;
     if (t < start) return;
-    const p = smooth((t-start)/(cfg.duration ?? .85));
+    const p = smooth((t-start)/(cfg.duration ?? .85))
+      * (1-smooth((t-(cfg.outStart ?? 17.35))/(cfg.outDuration ?? .75)));
     const all = timeline.photos?.items || [];
     const ids = new Set(timeline.photos?.important || []);
     const important = (ids.size ? all.filter(x => ids.has(x.id)) : all.filter(x => x.important)).slice(0,4);
     const positions = [
-      {x:260,y:285,w:300,r:-.13}, {x:1170,y:275,w:285,r:.12},
-      {x:210,y:665,w:235,r:.08}, {x:1225,y:650,w:245,r:-.09}
+      {x:405,y:720,w:315,r:-.17},
+      {x:1375,y:770,w:235,r:.11}
     ];
-    important.forEach((photo,i) => {
+    important.slice(0,positions.length).forEach((photo,i) => {
       const pos = positions[i]; if (!pos) return;
       const q = easeOut((t-(cfg.firstCardStart ?? 16.05)-i*(cfg.stagger ?? .12))/(cfg.cardDuration ?? .7));
       card(images.get(photo.src),lerp(720,pos.x,q),lerp(510,pos.y,q),pos.w*(.7+.3*q),pos.w*.74*(.7+.3*q),pos.r*q,{alpha:p*q});
