@@ -1,0 +1,456 @@
+/* Deterministic timeline renderer. No wall-clock randomness or rAF. */
+(() => {
+  'use strict';
+
+  const DESIGN_W = 1440;
+  const DESIGN_H = 1080;
+  const TAU = Math.PI * 2;
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const errorEl = document.getElementById('boot-error');
+  const scene = document.createElement('canvas');
+  scene.width = DESIGN_W;
+  scene.height = DESIGN_H;
+  const c = scene.getContext('2d');
+
+  let timeline, copy, scale = 1;
+  const images = new Map();
+  const videos = new Map();
+  let grain;
+
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const smooth = p => { p = clamp(p); return p * p * (3 - 2 * p); };
+  const easeOut = p => 1 - Math.pow(1 - clamp(p), 3);
+  const easeInOut = p => p < 0.5 ? 4*p*p*p : 1 - Math.pow(-2*p+2, 3)/2;
+
+  function rng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function fail(err) {
+    errorEl.style.display = 'block';
+    errorEl.textContent = String(err?.stack || err);
+    window.__ready = false;
+  }
+
+  function assetUrl(src) {
+    const clean = src.replace(/^\.\//, '').replace(/^assets\//, '');
+    return new URL('../assets/' + clean, location.href).href;
+  }
+
+  function loadImage(src) {
+    if (images.has(src)) return images.get(src);
+    const promise = new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => { images.set(src, img); resolve(img); };
+      img.onerror = () => reject(new Error('Cannot load image: ' + src));
+      img.src = assetUrl(src);
+    });
+    images.set(src, promise);
+    return promise;
+  }
+
+  async function loadVideo(seg) {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.src = assetUrl(seg.src);
+    video.style.display = 'none';
+    document.body.appendChild(video);
+    videos.set(seg.id, video);
+    await new Promise((resolve, reject) => {
+      video.addEventListener('loadeddata', resolve, { once: true });
+      video.addEventListener('error', () => reject(new Error('Cannot load video: ' + seg.src)), { once: true });
+      video.load();
+    });
+  }
+
+  function makeGrain() {
+    grain = document.createElement('canvas');
+    grain.width = grain.height = 192;
+    const g = grain.getContext('2d');
+    const data = g.createImageData(192, 192);
+    const random = rng(918273);
+    for (let i = 0; i < data.data.length; i += 4) {
+      const v = Math.floor(random() * 255);
+      data.data[i] = data.data[i+1] = data.data[i+2] = v;
+      data.data[i+3] = 42;
+    }
+    g.putImageData(data, 0, 0);
+  }
+
+  function roundRect(x, y, w, h, r) {
+    r = Math.min(r, w/2, h/2);
+    c.beginPath();
+    c.moveTo(x+r, y);
+    c.arcTo(x+w, y, x+w, y+h, r);
+    c.arcTo(x+w, y+h, x, y+h, r);
+    c.arcTo(x, y+h, x, y, r);
+    c.arcTo(x, y, x+w, y, r);
+    c.closePath();
+  }
+
+  function background(seg) {
+    const warm = seg?.background === 'warm' || (!seg?.background && seg?.id === 'opening');
+    if (warm) {
+      const g = c.createLinearGradient(0, 0, DESIGN_W, DESIGN_H);
+      g.addColorStop(0, '#8e918a'); g.addColorStop(.45, '#b5b4aa'); g.addColorStop(1, '#969990');
+      c.fillStyle = g; c.fillRect(0, 0, DESIGN_W, DESIGN_H);
+      c.save(); c.globalAlpha = .16;
+      for (const x of [90, 410, 690, 760, 1190, 1325]) {
+        c.fillStyle = x === 690 || x === 760 ? '#e7e5dc' : '#4d5855';
+        c.fillRect(x, 0, x === 690 || x === 760 ? 34 : 9, DESIGN_H);
+      }
+      c.restore();
+    } else {
+      const g = c.createRadialGradient(760, 390, 80, 720, 520, 940);
+      g.addColorStop(0, '#173b83'); g.addColorStop(.48, '#0b245e'); g.addColorStop(1, '#030b25');
+      c.fillStyle = g; c.fillRect(0, 0, DESIGN_W, DESIGN_H);
+      const halo = c.createRadialGradient(770, 350, 20, 770, 350, 420);
+      halo.addColorStop(0, 'rgba(255,238,205,.18)'); halo.addColorStop(1, 'rgba(255,238,205,0)');
+      c.fillStyle = halo; c.fillRect(0, 0, DESIGN_W, DESIGN_H);
+    }
+  }
+
+  function drawSegment(seg, t) {
+    if (!seg) return;
+    const media = seg.type === 'video' ? videos.get(seg.id) : images.get(seg.src);
+    if (!media || media instanceof Promise) return;
+    const mw = media.videoWidth || media.naturalWidth;
+    const mh = media.videoHeight || media.naturalHeight;
+    if (!mw || !mh) return;
+    const p = easeInOut(clamp((t-seg.start)/(seg.end-seg.start)));
+    const cam = seg.camera || {};
+    const z = lerp(cam.zoomFrom ?? 1, cam.zoomTo ?? 1.04, p);
+    const fx = cam.focusX ?? DESIGN_W/2, fy = cam.focusY ?? DESIGN_H/2;
+    let dw, dh, dx, dy;
+    if (seg.type === 'cutout') {
+      dh = DESIGN_H * 1.015; dw = dh * mw / mh;
+      dx = (DESIGN_W-dw)/2; dy = DESIGN_H-dh+12;
+    } else {
+      const cover = Math.max(DESIGN_W/mw, DESIGN_H/mh);
+      dw = mw*cover; dh = mh*cover;
+      dx = (DESIGN_W-dw)/2; dy = (DESIGN_H-dh)/2;
+    }
+    c.save();
+    c.translate(fx+(cam.x||0), fy+(cam.y||0)); c.scale(z,z); c.translate(-fx,-fy);
+    const grade = timeline.grade || {};
+    c.filter = `contrast(${grade.contrast ?? 1}) saturate(${grade.saturation ?? 1})`;
+    c.drawImage(media, dx, dy, dw, dh);
+    c.restore();
+  }
+
+  function photoData(photo, i) {
+    const random = rng(photo.seed || i*997+17);
+    return {
+      angle: random()*TAU, rx: 480+random()*390, ry: 300+random()*270,
+      z: random()*1800-250, speed: 55+random()*105, size: 190+random()*105,
+      rot: -24+random()*48, spin: -10+random()*20, drift: random()*TAU, phase: random()*TAU
+    };
+  }
+
+  function card(img, x, y, w, h, rotation, opts = {}) {
+    if (!img || img instanceof Promise) return;
+    const border = opts.border ?? Math.max(8, w*.045);
+    c.save();
+    c.translate(x,y); c.rotate(rotation);
+    if (opts.alpha != null) c.globalAlpha = opts.alpha;
+    if (opts.blur) c.filter = `blur(${opts.blur.toFixed(2)}px)`;
+    c.shadowColor = 'rgba(0,0,10,.35)'; c.shadowBlur = opts.shadow === false ? 0 : 22;
+    c.shadowOffsetY = 10; c.fillStyle = '#f4f1e8';
+    roundRect(-w/2,-h/2,w,h,3); c.fill();
+    c.shadowColor = 'transparent';
+    const iw = w-border*2, ih = h-border*2-border*.65;
+    const scale = Math.max(iw/img.naturalWidth, ih/img.naturalHeight);
+    const sw = iw/scale, sh = ih/scale;
+    const sx = (img.naturalWidth-sw)/2, sy = (img.naturalHeight-sh)/2;
+    c.beginPath(); c.rect(-iw/2,-h/2+border,iw,ih); c.clip();
+    c.drawImage(img,sx,sy,sw,sh,-iw/2,-h/2+border,iw,ih);
+    c.restore();
+  }
+
+  function cloudItems(t) {
+    const photos = timeline.photos || {};
+    const items = photos.items || [];
+    const expected = photos.count;
+    if (expected != null && expected !== items.length) console.warn(`Photo count ${items.length} != ${expected}`);
+    const motion = photos.motion || {};
+    const pulse = 1+(motion.speedPulse ?? 1.9)*smooth((t-(motion.accelAt ?? 14.1))/.5)*(1-smooth((t-(motion.settleAt ?? 15.8))/.6));
+    const elapsed = Math.max(0,t-(photos.motionStart ?? 6.55));
+    return items.map((photo,i) => {
+      const d = photoData(photo,i);
+      const z = ((d.z+elapsed*d.speed*pulse)%2050)-450;
+      const perspective = 850/(850+z);
+      const a = d.angle+Math.sin(elapsed*.16+d.drift)*.16+elapsed*.025;
+      const x = DESIGN_W/2+Math.cos(a)*(d.rx*perspective)+Math.sin(elapsed*.5+d.phase)*30*perspective;
+      const y = 500+Math.sin(a)*(d.ry*perspective)+Math.cos(elapsed*.4+d.phase)*24*perspective;
+      const w = d.size*perspective;
+      const alpha = clamp(.22+perspective*.72)*clamp((z+450)/220)*clamp((1600-z)/350);
+      const settle = 1-smooth((t-(photos.settleStart ?? 15.75))/.75);
+      return { photo,z,x,y,w,h:w*.74,alpha:alpha*settle,blur:clamp(z/1500)*10+(pulse>1.5?2.4:0),
+        rotation:(d.rot+Math.sin(elapsed*.35+d.phase)*10+elapsed*d.spin*.12)*Math.PI/180 };
+    });
+  }
+
+  function cloud(t, near) {
+    const p = timeline.photos || {};
+    if (t < (p.cloudStart ?? 6.45) || t > (p.cloudEnd ?? 16.65)) return;
+    const list = cloudItems(t).filter(i => near ? i.z <= 120 : i.z > 120).sort((a,b) => near ? a.z-b.z : b.z-a.z);
+    for (const item of list) {
+      if (item.alpha <= .01 || item.w < 12) continue;
+      card(images.get(item.photo.src),item.x,item.y,item.w,item.h,item.rotation,
+        {alpha:item.alpha,blur:item.blur,shadow:item.z<600});
+    }
+  }
+
+  function finalPhotos(t) {
+    const cfg = timeline.finalPhotos || {};
+    const start = cfg.start ?? 15.95;
+    if (t < start) return;
+    const p = smooth((t-start)/(cfg.duration ?? .85));
+    const all = timeline.photos?.items || [];
+    const ids = new Set(timeline.photos?.important || []);
+    const important = (ids.size ? all.filter(x => ids.has(x.id)) : all.filter(x => x.important)).slice(0,4);
+    const positions = [
+      {x:260,y:285,w:300,r:-.13}, {x:1170,y:275,w:285,r:.12},
+      {x:210,y:665,w:235,r:.08}, {x:1225,y:650,w:245,r:-.09}
+    ];
+    important.forEach((photo,i) => {
+      const pos = positions[i]; if (!pos) return;
+      const q = easeOut((t-(cfg.firstCardStart ?? 16.05)-i*(cfg.stagger ?? .12))/(cfg.cardDuration ?? .7));
+      card(images.get(photo.src),lerp(720,pos.x,q),lerp(510,pos.y,q),pos.w*(.7+.3*q),pos.w*.74*(.7+.3*q),pos.r*q,{alpha:p*q});
+    });
+  }
+
+  function titleAlpha(t,item,fadeIn=.18,fadeOut=.28) {
+    return easeOut((t-item.start)/fadeIn)*(1-smooth((t-item.end-fadeOut)/fadeOut));
+  }
+
+  function formula(t,item,data) {
+    const exit = smooth((t-item.end+.34)/.34);
+    c.save(); c.globalAlpha = titleAlpha(t,item); c.textBaseline = 'alphabetic';
+    c.textAlign = 'left'; c.font = '900 98px "Noto Serif CJK SC"'; c.fillStyle = timeline.palette.white;
+    c.shadowColor = 'rgba(0,0,0,.18)'; c.shadowBlur = 8;
+    c.fillText(data.top,54,lerp(40,154,easeOut((t-item.start-.05)/.36)));
+    c.shadowColor = 'transparent';
+    const groups = [
+      {text:data.mainLeft,x:34,align:'left',delay:.16},
+      {text:data.mainRight,x:1406,align:'right',delay:.31}
+    ];
+    for (const g of groups) {
+      const p = easeOut((t-item.start-g.delay)/.42);
+      c.save(); c.globalAlpha *= p; c.fillStyle = timeline.palette.blue;
+      c.textAlign = g.align; c.font = '900 286px "Noto Serif CJK SC"';
+      c.translate(g.x,594-exit*34); c.scale(.94+.06*p,.94+.06*p);
+      c.fillText(g.text,0,lerp(68,0,p)); c.restore();
+    }
+    const sp = easeOut((t-item.start-.5)/.4);
+    c.save(); c.globalAlpha *= sp; c.textAlign = 'right'; c.font = '900 112px "Noto Serif CJK SC"';
+    c.fillStyle = timeline.palette.white; c.shadowColor = 'rgba(0,0,0,.2)'; c.shadowBlur = 10;
+    c.fillText(data.sub,1390,lerp(930,824,sp)+exit*24); c.restore(); c.restore();
+  }
+
+  function returnTitle(t,item,data) {
+    const enter = easeOut((t-item.start)/.34), exit = smooth((t-item.end-.05)/.55);
+    c.save(); c.globalAlpha = titleAlpha(t,item,.16,.22);
+    c.textAlign = 'left'; c.font = '900 104px "Noto Serif CJK SC"'; c.fillStyle = timeline.palette.white;
+    c.shadowColor = 'rgba(0,0,0,.2)'; c.shadowBlur = 10;
+    c.fillText(data.top,52,lerp(70,202,enter)-exit*60);
+    const groups = [
+      {text:data.mainLeft,x:42,align:'left',size:270,delay:.12,color:timeline.palette.blue},
+      {text:data.mainRight,x:1398,align:'right',size:258,delay:.24,color:timeline.palette.white}
+    ];
+    for (const g of groups) {
+      const p = easeOut((t-item.start-g.delay)/.36);
+      c.save(); c.globalAlpha *= p; c.textAlign = g.align; c.font = `900 ${g.size}px "Noto Serif CJK SC"`;
+      c.fillStyle = g.color; c.translate(g.x,lerp(800,640,p)+exit*70); c.scale(.94+.06*p,.94+.06*p);
+      c.fillText(g.text,0,0); c.restore();
+    }
+    c.restore();
+  }
+
+  function scatter(t,item,data) {
+    const p = clamp((t-item.start)/(item.end-item.start));
+    const xs = [170,445,735,1010,1280], dirs = [-1,-.4,.1,.55,1];
+    c.save(); c.textAlign = 'center'; c.textBaseline = 'middle';
+    (data.chars||[]).forEach((ch,i) => {
+      const enter = smooth((p-i*.035)/.28), out = smooth((p-.48-i*.025)/.48);
+      c.save(); c.globalAlpha = enter*(1-out*.9); c.font = `900 ${238+(i%2)*26}px "Noto Serif CJK SC"`;
+      c.fillStyle = i===0||i===3 ? timeline.palette.white : timeline.palette.blue;
+      c.translate(xs[i]||(150+i*280),470+dirs[i]*out*210); c.rotate(dirs[i]*out*.24); c.scale(1+out*.35,1+out*.35);
+      if (out>.25) c.filter = `blur(${out*9}px)`;
+      c.fillText(ch,0,0); c.restore();
+    });
+    c.restore();
+  }
+
+  function titles(t) {
+    for (const item of timeline.titles || []) {
+      if (t < item.start-.1 || t > item.end+.25) continue;
+      const data = copy[item.copy] || {};
+      if (item.layout === 'formula') formula(t,item,data);
+      else if (item.layout === 'return') returnTitle(t,item,data);
+      else if (item.layout === 'scatter') scatter(t,item,data);
+    }
+  }
+
+  function hero(t) {
+    const h = timeline.heroCard || {};
+    if (!h.enabled) return;
+    const start = h.start ?? 2.75, end = h.end ?? 6.7, outAt = h.outAt ?? 6.25;
+    if (t < start || t > end) return;
+    const p = easeOut((t-start)/.35), out = smooth((t-outAt)/Math.max(.05,end-outAt));
+    const photo = (timeline.photos?.items||[]).find(x => x.id===h.photo) || timeline.photos?.items?.[0];
+    if (!photo) return;
+    card(images.get(photo.src),lerp(610,535,p),lerp(690,660,p)-out*90,210*p,154*p,-.13+out*.35,
+      {alpha:p*(1-out),blur:out*5});
+  }
+
+  function fitFont(text,maxWidth,startSize,weight=700) {
+    let size = startSize;
+    while (size>24) {
+      c.font = `${weight} ${size}px "Noto Serif CJK SC"`;
+      if (c.measureText(text).width <= maxWidth) break;
+      size -= 4;
+    }
+    return size;
+  }
+
+  function captions(t) {
+    for (const item of timeline.captions || []) {
+      if (t < item.start || t > item.end+.18) continue;
+      const alpha = smooth((t-item.start)/.18)*(1-smooth((t-item.end)/.18));
+      const text = copy.captions?.[item.copy] || '';
+      c.save(); c.globalAlpha = alpha; c.textAlign = 'center'; c.textBaseline = 'middle';
+      const size = fitFont(text,1120,48); c.font = `700 ${size}px "Noto Serif CJK SC"`;
+      c.shadowColor = 'rgba(0,0,0,.72)'; c.shadowBlur = 12; c.lineWidth = 7;
+      c.strokeStyle = 'rgba(0,0,0,.35)'; c.strokeText(text,720,966);
+      c.fillStyle = '#fffdf5'; c.fillText(text,720,966); c.restore();
+    }
+  }
+
+  function grade(t) {
+    const g = timeline.grade || {};
+    c.save(); c.globalCompositeOperation = 'soft-light'; c.fillStyle = `rgba(10,45,130,${g.blueShadow ?? .04})`;
+    c.fillRect(0,0,DESIGN_W,DESIGN_H);
+    c.globalCompositeOperation = 'screen';
+    const warm = c.createRadialGradient(760,300,40,760,300,850);
+    warm.addColorStop(0,`rgba(255,224,180,${g.warmHighlight ?? .03})`); warm.addColorStop(1,'rgba(255,224,180,0)');
+    c.fillStyle = warm; c.fillRect(0,0,DESIGN_W,DESIGN_H); c.restore();
+    if (g.vignette) {
+      const v = c.createRadialGradient(720,540,345,720,540,1040);
+      v.addColorStop(0,'rgba(0,0,0,0)'); v.addColorStop(1,`rgba(0,0,8,${g.vignette})`);
+      c.fillStyle = v; c.fillRect(0,0,DESIGN_W,DESIGN_H);
+    }
+    if (g.grain && grain) {
+      const frame = Math.floor(t*timeline.output.fps), ox = frame*37%192, oy = frame*61%192;
+      c.save(); c.globalAlpha = g.grain*2.4; c.globalCompositeOperation = 'overlay';
+      const pattern = c.createPattern(grain,'repeat'); c.translate(-ox,-oy); c.fillStyle = pattern;
+      c.fillRect(ox,oy,DESIGN_W,DESIGN_H); c.restore();
+    }
+  }
+
+  function badge() {
+    if (!timeline.placeholderBadge) return;
+    c.save(); c.font = '500 22px "Noto Sans CJK SC", sans-serif'; c.textAlign = 'right';
+    c.fillStyle = 'rgba(255,255,255,.72)'; c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = 6;
+    c.fillText('占位样片 · PLACEHOLDER',1390,42); c.restore();
+  }
+
+  async function seekVideo(video,target) {
+    target = Math.max(0,target);
+    if (Math.abs(video.currentTime-target)<1/240 && video.readyState>=2) return;
+    await new Promise((resolve,reject) => {
+      let done = false;
+      const cleanup = () => { clearTimeout(timer); video.removeEventListener('seeked',seeked); video.removeEventListener('error',error); };
+      const finish = err => { if (done) return; done = true; cleanup(); err ? reject(err) : resolve(); };
+      const seeked = () => finish();
+      const error = () => finish(new Error(`Video decode error at ${target}`));
+      const timer = setTimeout(() => finish(new Error(`Video seek timed out at ${target}`)),8000);
+      video.addEventListener('seeked',seeked,{once:true}); video.addEventListener('error',error,{once:true});
+      video.currentTime = target;
+    });
+    if (Math.abs(video.currentTime-target)>.08) throw new Error(`Seek landed at ${video.currentTime}, expected ${target}`);
+  }
+
+  async function render(t) {
+    c.setTransform(1,0,0,1,0,0); c.filter = 'none'; c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over'; c.clearRect(0,0,DESIGN_W,DESIGN_H);
+    const segments = timeline.segments || [];
+    const seg = segments.find(s => t>=s.start && t<s.end) || segments[segments.length-1];
+    if (seg?.type === 'video') {
+      await seekVideo(videos.get(seg.id),(seg.sourceStart||0)+(t-seg.start)*(seg.speed||1));
+    }
+    background(seg);
+    cloud(t,false);
+    if (seg?.type === 'cutout') titles(t);
+    drawSegment(seg,t);
+    cloud(t,true); finalPhotos(t); hero(t);
+    if (seg?.type !== 'cutout') titles(t);
+    grade(t); captions(t); badge();
+    const ending = timeline.ending || {};
+    const dark = smooth((t-(ending.fadeStart ?? 18.35))/(ending.fadeDuration ?? .85));
+    if (dark>0) { c.fillStyle = `rgba(0,3,12,${dark*.92})`; c.fillRect(0,0,DESIGN_W,DESIGN_H); }
+  }
+
+  function present(t) {
+    ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,canvas.width,canvas.height);
+    const tr = (timeline.transitions||[]).find(x => t>=x.at && t<=x.at+x.duration);
+    if (!tr) { ctx.drawImage(scene,0,0,canvas.width,canvas.height); return; }
+    const p = clamp((t-tr.at)/tr.duration), intensity = Math.sin(p*Math.PI);
+    ctx.save(); ctx.filter = `blur(${(5+intensity*22)*scale}px)`; ctx.globalAlpha = .34;
+    for (let k=-2;k<=2;k++) ctx.drawImage(scene,(p-.5)*180*scale*k*.35,0,canvas.width,canvas.height);
+    ctx.restore();
+    ctx.drawImage(scene,0,0,canvas.width,canvas.height);
+    ctx.fillStyle = `rgba(255,248,235,${Math.pow(intensity,1.7)*.88})`;
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+  }
+
+  window.__seek = async t => {
+    if (!timeline) return;
+    t = clamp(Number(t)||0,0,timeline.output.duration);
+    await render(t); present(t);
+    return {t};
+  };
+
+  async function boot(config) {
+    try {
+      timeline = config.timeline; copy = config.copy;
+      const params = new URLSearchParams(location.search);
+      const w = Number(params.get('w')) || timeline.output.width;
+      const h = Number(params.get('h')) || timeline.output.height;
+      canvas.width = w; canvas.height = h; canvas.style.width = w+'px'; canvas.style.height = h+'px';
+      scale = w/DESIGN_W;
+      await Promise.all([
+        document.fonts.load('900 286px "Noto Serif CJK SC"'),
+        document.fonts.load('700 48px "Noto Serif CJK SC"'),
+        document.fonts.load('500 22px "Noto Sans CJK SC"')
+      ]);
+      await document.fonts.ready;
+      makeGrain();
+      const jobs = [];
+      for (const seg of timeline.segments||[]) seg.type === 'video' ? jobs.push(loadVideo(seg)) : jobs.push(loadImage(seg.src));
+      for (const p of timeline.photos?.items||[]) jobs.push(loadImage(p.src));
+      await Promise.all(jobs);
+      window.__timeline = timeline; window.__ready = true;
+      await window.__seek(Number(params.get('t'))||0);
+    } catch (err) { fail(err); throw err; }
+  }
+
+  window.__ready = false;
+  (async () => {
+    try {
+      const [t,cp] = await Promise.all([fetch('../config/timeline.json'),fetch('../config/copy.json')]);
+      if (!t.ok || !cp.ok) throw new Error('Cannot load timeline/copy JSON');
+      await boot({timeline:await t.json(),copy:await cp.json()});
+    } catch (err) { fail(err); }
+  })();
+})();

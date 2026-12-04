@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "output": { "width": 1440, "height": 1080, "fps": 30, "duration": 19.2 },
+  "placeholderBadge": true,
+  "palette": { "blue": "#123fb5", "blueDark": "#071a4a", "white": "#f2f0e8", "warmBg": "#b8b4a8" },
+  "segments": [
+    { "id": "opening", "start": 0, "end": 7, "src": "photos/person_light.png", "type": "cutout", "sourceStart": 0,
+      "camera": { "zoomFrom": 1.0, "zoomTo": 1.055, "focusX": 720, "focusY": 470 } },
+    { "id": "close_01", "start": 7, "end": 10.4, "src": "photos/person_dark.png", "type": "cutout", "background": "blue",
+      "camera": { "zoomFrom": 1.48, "zoomTo": 1.58, "focusX": 720, "focusY": 470 } },
+    { "id": "wide_01", "start": 10.4, "end": 12.4, "src": "photos/person_dark.png", "type": "cutout", "background": "blue",
+      "camera": { "zoomFrom": 0.88, "zoomTo": 0.94, "focusX": 720, "focusY": 560 } },
+    { "id": "close_02", "start": 12.4, "end": 14.3, "src": "photos/person_dark.png", "type": "cutout", "background": "blue",
+      "camera": { "zoomFrom": 1.38, "zoomTo": 1.48, "focusX": 700, "focusY": 470 } },
+    { "id": "wide_02", "start": 14.3, "end": 16, "src": "photos/person_dark.png", "type": "cutout", "background": "blue",
+      "camera": { "zoomFrom": 0.92, "zoomTo": 1.04, "focusX": 720, "focusY": 540 } },
+    { "id": "final_close", "start": 16, "end": 18.2, "src": "photos/person_dark.png", "type": "cutout", "background": "blue",
+      "camera": { "zoomFrom": 1.28, "zoomTo": 1.22, "focusX": 720, "focusY": 480 } },
+    { "id": "ending", "start": 18.2, "end": 19.2, "src": "photos/person_dark.png", "type": "cutout", "background": "blue",
+      "camera": { "zoomFrom": 1.18, "zoomTo": 1.08, "focusX": 720, "focusY": 500 } }
+  ],
+  "titles": [
+    { "id": "formula", "start": 1.15, "end": 4.02, "layout": "formula", "copy": "formula" },
+    { "id": "return", "start": 4.02, "end": 5.62, "layout": "return", "copy": "return" },
+    { "id": "scatter", "start": 5.55, "end": 6.95, "layout": "scatter", "copy": "scatter" }
+  ],
+  "captions": [
+    { "start": 7.45, "end": 9.85, "copy": "c1" },
+    { "start": 10.55, "end": 12.25, "copy": "c2" },
+    { "start": 12.55, "end": 14.15, "copy": "c3" },
+    { "start": 14.45, "end": 15.85, "copy": "c4" },
+    { "start": 16.15, "end": 18.1, "copy": "c5" }
+  ],
+  "photos": {
+    "count": 16,
+    "cloudStart": 6.45,
+    "motionStart": 6.55,
+    "cloudEnd": 16.65,
+    "settleStart": 15.75,
+    "important": ["memory_01", "memory_02", "memory_03", "memory_04"],
+    "motion": { "speedPulse": 1.9, "accelAt": 14.1, "settleAt": 15.8 },
+    "items": [
+      { "id": "memory_01", "src": "photos/memory_01.jpg", "seed": 11, "important": true },
+      { "id": "memory_02", "src": "photos/memory_02.jpg", "seed": 23, "important": true },
+      { "id": "memory_03", "src": "photos/memory_03.jpg", "seed": 37, "important": true },
+      { "id": "memory_04", "src": "photos/memory_04.jpg", "seed": 41, "important": true },
+      { "id": "memory_05", "src": "photos/memory_05.jpg", "seed": 53 },
+      { "id": "memory_06", "src": "photos/memory_06.jpg", "seed": 67 },
+      { "id": "memory_07", "src": "photos/memory_07.jpg", "seed": 71 },
+      { "id": "memory_08", "src": "photos/memory_08.jpg", "seed": 83 },
+      { "id": "memory_09", "src": "photos/memory_09.jpg", "seed": 97 },
+      { "id": "memory_10", "src": "photos/memory_10.jpg", "seed": 101 },
+      { "id": "memory_11", "src": "photos/memory_11.jpg", "seed": 113 },
+      { "id": "memory_12", "src": "photos/memory_12.jpg", "seed": 127 },
+      { "id": "memory_13", "src": "photos/memory_13.jpg", "seed": 131 },
+      { "id": "memory_14", "src": "photos/memory_14.jpg", "seed": 149 },
+      { "id": "memory_15", "src": "photos/memory_15.jpg", "seed": 157 },
+      { "id": "memory_16", "src": "photos/memory_16.jpg", "seed": 163 }
+    ]
+  },
+  "transitions": [{ "at": 6.72, "duration": 0.42, "type": "whip_flash" }],
+  "heroCard": { "enabled": true, "photo": "memory_01", "start": 2.75, "end": 6.7, "outAt": 6.25 },
+  "finalPhotos": { "start": 15.95, "duration": 0.85, "firstCardStart": 16.05, "stagger": 0.12, "cardDuration": 0.7 },
+  "ending": { "fadeStart": 18.35, "fadeDuration": 0.85 },
+  "audio": { "src": "assets/audio/placeholder_score.wav", "volume": 0.9, "fadeIn": 0.35, "fadeOut": 1.0 },
+  "grade": { "contrast": 1.04, "saturation": 0.92, "blueShadow": 0.055, "warmHighlight": 0.035, "grain": 0.028, "vignette": 0.22 }
+}

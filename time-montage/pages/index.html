@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Time Montage — deterministic canvas</title>
+  <style>
+    html, body { margin: 0; padding: 0; overflow: hidden; background: #000; }
+    body { width: 100vw; height: 100vh; display: grid; place-items: center; }
+    canvas { display: block; background: #071a4a; }
+    #boot-error { display: none; position: fixed; inset: 20px; color: white; font: 18px monospace; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <pre id="boot-error"></pre>
+  <script src="app.js"></script>
+</body>
+</html>

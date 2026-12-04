@@ -1,0 +1,22 @@
+# User and generated media: distribute via cloud drive, not Git
+assets/input/*
+!assets/input/.gitkeep
+assets/normalized/*
+assets/photos/*
+assets/audio/*
+!assets/audio/.gitkeep
+out/
+projects/
+config/assets.manifest.json
+__pycache__/
+*.pyc
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.jpg
+*.jpeg
+*.png
+*.wav
+*.mp3
+*.zip
