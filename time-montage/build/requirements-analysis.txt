@@ -1,0 +1,4 @@
+# Optional: reference-video/audio analysis and green-screen keying
+opencv-python-headless==4.13.0.92
+librosa==0.11.0
+numpy==2.5.3

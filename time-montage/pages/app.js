@@ -9,6 +9,7 @@
   const ctx = canvas.getContext('2d', { alpha: false });
   const errorEl = document.getElementById('boot-error');
   const scene = document.createElement('canvas');
+  let sceneScale = 1;
   scene.width = DESIGN_W;
   scene.height = DESIGN_H;
   const c = scene.getContext('2d');
@@ -16,6 +17,7 @@
   let timeline, copy, scale = 1;
   const images = new Map();
   const videos = new Map();
+  const sequences = new Map();
   let grain;
 
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -55,6 +57,29 @@
     });
     images.set(src, promise);
     return promise;
+  }
+
+  async function loadSequence(seg) {
+    if (!seg.framePattern) throw new Error(`sequence ${seg.id} needs framePattern`);
+    // The first frame is enough for readiness; later frames are decoded on demand.
+    const first = seg.firstFrame ?? 0;
+    const src = seg.framePattern.replace('%05d', String(first).padStart(5,'0'));
+    await loadImage(src);
+    sequences.set(seg.id, new Map([[first, images.get(src)]]));
+  }
+
+  async function sequenceFrame(seg, t) {
+    const fps = seg.sequenceFps ?? 30;
+    const rawIndex = (seg.firstFrame ?? 0)+Math.floor(((seg.sourceStart ?? 0)+(t-seg.start)*(seg.speed ?? 1))*fps);
+    const index = Math.min(rawIndex,(seg.lastFrame ?? rawIndex));
+    if (rawIndex>index && !seg.lastFrame) throw new Error(`Missing lastFrame for sequence ${seg.id}; requested ${rawIndex}`);
+    const cache = sequences.get(seg.id);
+    if (cache.has(index)) return cache.get(index);
+    const src = seg.framePattern.replace('%05d', String(index).padStart(5,'0'));
+    const img = await loadImage(src);
+    cache.set(index,img);
+    if (cache.size>90) cache.delete(cache.keys().next().value);
+    return img;
   }
 
   async function loadVideo(seg) {
@@ -120,9 +145,9 @@
     }
   }
 
-  function drawSegment(seg, t) {
+  function drawSegment(seg, t, sequenceImage) {
     if (!seg) return;
-    const media = seg.type === 'video' ? videos.get(seg.id) : images.get(seg.src);
+    const media = seg.type === 'sequence' ? sequenceImage : seg.type === 'video' ? videos.get(seg.id) : images.get(seg.src);
     if (!media || media instanceof Promise) return;
     const mw = media.videoWidth || media.naturalWidth;
     const mh = media.videoHeight || media.naturalHeight;
@@ -132,9 +157,14 @@
     const z = lerp(cam.zoomFrom ?? 1, cam.zoomTo ?? 1.04, p);
     const fx = cam.focusX ?? DESIGN_W/2, fy = cam.focusY ?? DESIGN_H/2;
     let dw, dh, dx, dy;
-    if (seg.type === 'cutout') {
-      dh = DESIGN_H * 1.015; dw = dh * mw / mh;
-      dx = (DESIGN_W-dw)/2; dy = DESIGN_H-dh+12;
+    if (seg.type === 'cutout' || seg.transparent) {
+      const fit = seg.fit || 'height';
+      const scaleFactor = seg.bodyScale ?? 1.015;
+      dh = fit === 'contain' ? DESIGN_H*(seg.frameScale ?? 1) : DESIGN_H*scaleFactor;
+      dw = dh * mw / mh;
+      if (fit === 'cover' && dw < DESIGN_W) { dw = DESIGN_W; dh = dw*mh/mw; }
+      dx = (DESIGN_W-dw)/2+(seg.offsetX||0);
+      dy = fit === 'contain' ? (DESIGN_H-dh)/2+(seg.offsetY||0) : DESIGN_H-dh+12+(seg.offsetY||0);
     } else {
       const cover = Math.max(DESIGN_W/mw, DESIGN_H/mh);
       dw = mw*cover; dh = mh*cover;
@@ -177,6 +207,26 @@
     c.restore();
   }
 
+  function orbitTravel(t, start, keys) {
+    if (!keys?.length) return Math.max(0,t-start);
+    if (t<=keys[0][0]) return 0;
+    let travel = 0;
+    for (let i=0;i<keys.length-1;i++) {
+      const [t0,v0]=keys[i], [t1,v1]=keys[i+1], dt=t1-t0;
+      if (t<=t0) break;
+      if (t>=t1) {
+        travel += dt*(v0+v1)*.5;
+      } else {
+        const q=(t-t0)/dt;
+        travel += dt*(v0*q+(v1-v0)*(q*q*q-q*q*q*q*.5));
+        return travel;
+      }
+    }
+    const last=keys[keys.length-1];
+    if (t>last[0]) travel+=(t-last[0])*last[1];
+    return travel;
+  }
+
   function cloudItems(t) {
     const photos = timeline.photos || {};
     const items = photos.items || [];
@@ -184,7 +234,14 @@
     if (expected != null && expected !== items.length) console.warn(`Photo count ${items.length} != ${expected}`);
     const motion = photos.motion || {};
     const elapsed = Math.max(0,t-(photos.motionStart ?? 6.62));
-    const pulse = 1+(motion.speedPulse ?? 1.45)*smooth((t-(motion.accelAt ?? 13.8))/.45)*(1-smooth((t-(motion.settleAt ?? 15.55))/.55));
+    let pulse = 1+(motion.speedPulse ?? 1.45)*smooth((t-(motion.accelAt ?? 13.8))/.45)*(1-smooth((t-(motion.settleAt ?? 15.55))/.55));
+    if (photos.mode === 'orbital' && photos.orbit?.speedKeys?.length) {
+      const keys = photos.orbit.speedKeys;
+      let k = 0;
+      while (k < keys.length-2 && t > keys[k+1][0]) k++;
+      const [t0,v0] = keys[k], [t1,v1] = keys[k+1];
+      pulse = lerp(v0,v1,smooth((t-t0)/Math.max(.001,t1-t0)));
+    }
     const settle = 1-smooth((t-(photos.settleStart ?? 15.75))/.75);
     if (photos.mode === 'orbital') {
       const o = photos.orbit || {};
@@ -192,26 +249,32 @@
       const speed = o.angularSpeed ?? 2.65;
       const rx = o.radiusX ?? 790, ry = o.radiusY ?? 355;
       const cx = o.centerX ?? DESIGN_W/2, cy = o.centerY ?? 535;
-      const depthRange = o.depth ?? 1050, focal = o.perspective ?? 900;
-      const tilt = o.depthTilt ?? .24;
-      return items.map((photo,i) => {
+      const depthRange = o.depth ?? 520, focal = o.perspective ?? 1100;
+      const count = Math.max(items.length, photos.instances ?? items.length);
+      const golden = Math.PI*(3-Math.sqrt(5));
+      return Array.from({length:count},(_,i) => {
+        const photo = items[i%items.length];
         const d = photoData(photo,i);
-        const phase = d.angle;
-        const a = phase + direction*elapsed*speed*pulse;
-        // sin(a)>0 is the near half of the orbit: larger, lower and faster.
+        const phase = i/count*TAU + ((i*37)%11-5)*.018;
+        const travel = orbitTravel(t,photos.motionStart ?? 6.62,o.speedKeys);
+        const a = phase + direction*speed*(o.speedKeys ? travel : elapsed*pulse);
+        // sin(a)>0 is the near half: larger, lower and in front of the actor.
         const depth = Math.sin(a);
         const cameraZ = depth*depthRange;
-        const perspective = focal/(focal+cameraZ);
+        const perspective = focal/(focal-cameraZ);
+        const lane = ((i*golden)%1-.5)*(o.heightSpread ?? 650);
         const x = cx + Math.cos(a)*rx*perspective;
-        const y = cy + depth*ry*perspective + Math.cos(a*1.7+d.phase)*20*perspective;
-        const baseW = (205+(i%4)*27)*1.3*(o.photoScale ?? 1.12);
-        const w = baseW*perspective*(.9+d.z/9000);
+        const y = cy + lane*(.78+.22*perspective) + depth*ry*perspective + Math.cos(a*1.7+d.phase)*14*perspective;
+        const baseW = (150+(i%4)*20)*(o.photoScale ?? .95);
+        const w = baseW*perspective;
         const h = w*(.70+(i%3)*.035);
-        const alpha = (.38+.58*clamp((depth+1)/2))*clamp(perspective-.48,0,1)*settle;
+        const envelope = smooth((t-(photos.cloudStart ?? 6.62))/.22)*(1-smooth((t-(photos.cloudEnd ?? 16.65)-.18)/.18));
+        const alpha = (.36+.34*((depth+1)/2))*settle*envelope*(depth>=-.12 ? .58 : .82);
         const speedPx = Math.abs(-Math.sin(a)*rx*speed*pulse*perspective);
-        const blur = clamp(speedPx/95,0,o.maxBlur ?? 13)*(0.45+.55*settle);
-        const rotation = (d.rot*.48 + Math.cos(a)*10 + direction*elapsed*7)*Math.PI/180;
-        return {photo,z:-cameraZ,depth,a,x,y,w,h,alpha,blur,rotation,speedPx,perspective};
+        const blur = clamp(speedPx/150,0,o.maxBlur ?? 9)*(.5+.5*settle);
+        const streak = clamp(speedPx/850,0,1)*(.35+.45*settle);
+        const rotation = (d.rot*.30 + Math.cos(a)*8 + direction*elapsed*5)*Math.PI/180;
+        return {photo,z:cameraZ,depth,a,x,y,w,h,alpha,blur,streak,rotation,speedPx,perspective};
       });
     }
     return items.map((photo,i) => {
@@ -228,21 +291,31 @@
     });
   }
 
+  function motionCard(item) {
+    const img = images.get(item.photo.src);
+    const streak = item.streak || 0;
+    const ghosts = streak > .08 ? 4 : 1;
+    for (let k=ghosts-1;k>=0;k--) {
+      const offset = ghosts === 1 ? 0 : -k*Math.min(58,item.speedPx*.035);
+      card(img,item.x+offset,item.y+offset*.055,item.w,item.h,item.rotation,
+        {alpha:item.alpha*(ghosts===1?1:.18),blur:item.blur,shadow:item.z<100});
+    }
+  }
+
   function cloud(t, near) {
     const p = timeline.photos || {};
     if (t < (p.cloudStart ?? 6.62) || t > (p.cloudEnd ?? 16.65)) return;
     let list = cloudItems(t);
     if (p.mode === 'orbital') {
       // Painter's order: far half behind the actor, near half in front.
-      list = list.filter(i => near ? i.depth >= -.08 : i.depth < -.08)
+      list = list.filter(i => near ? i.depth >= -.12 : i.depth < -.12)
         .sort((a,b) => near ? a.depth-b.depth : b.depth-a.depth);
     } else {
       list = list.filter(i => near ? i.z <= 120 : i.z > 120).sort((a,b) => near ? a.z-b.z : b.z-a.z);
     }
     for (const item of list) {
       if (item.alpha <= .01 || item.w < 12) continue;
-      card(images.get(item.photo.src),item.x,item.y,item.w,item.h,item.rotation,
-        {alpha:item.alpha,blur:item.blur,shadow:item.z<600});
+      motionCard(item);
     }
   }
 
@@ -417,17 +490,18 @@
   }
 
   async function render(t) {
-    c.setTransform(1,0,0,1,0,0); c.filter = 'none'; c.globalAlpha = 1;
+    c.setTransform(sceneScale,0,0,sceneScale,0,0); c.filter = 'none'; c.globalAlpha = 1;
     c.globalCompositeOperation = 'source-over'; c.clearRect(0,0,DESIGN_W,DESIGN_H);
     const segments = timeline.segments || [];
     const seg = segments.find(s => t>=s.start && t<s.end) || segments[segments.length-1];
     if (seg?.type === 'video') {
       await seekVideo(videos.get(seg.id),(seg.sourceStart||0)+(t-seg.start)*(seg.speed||1));
     }
+    const sequenceImage = seg?.type === 'sequence' ? await sequenceFrame(seg,t) : null;
     background(seg);
     cloud(t,false);
-    if (seg?.type === 'cutout') titles(t);
-    drawSegment(seg,t);
+    if (seg?.type === 'cutout' || seg?.layer === 'title-behind') titles(t);
+    drawSegment(seg,t,sequenceImage);
     cloud(t,true); finalPhotos(t); hero(t);
     if (seg?.type !== 'cutout') titles(t);
     grade(t); captions(t); badge();
@@ -463,7 +537,8 @@
       const w = Number(params.get('w')) || timeline.output.width;
       const h = Number(params.get('h')) || timeline.output.height;
       canvas.width = w; canvas.height = h; canvas.style.width = w+'px'; canvas.style.height = h+'px';
-      scale = w/DESIGN_W;
+      scene.width = w; scene.height = h; sceneScale = w/DESIGN_W;
+      scale = sceneScale;
       await Promise.all([
         document.fonts.load('900 286px "Noto Serif CJK SC"'),
         document.fonts.load('700 48px "Noto Serif CJK SC"'),
@@ -472,7 +547,11 @@
       await document.fonts.ready;
       makeGrain();
       const jobs = [];
-      for (const seg of timeline.segments||[]) seg.type === 'video' ? jobs.push(loadVideo(seg)) : jobs.push(loadImage(seg.src));
+      for (const seg of timeline.segments||[]) {
+        if (seg.type === 'video') jobs.push(loadVideo(seg));
+        else if (seg.type === 'sequence') jobs.push(loadSequence(seg));
+        else jobs.push(loadImage(seg.src));
+      }
       for (const p of timeline.photos?.items||[]) jobs.push(loadImage(p.src));
       await Promise.all(jobs);
       window.__timeline = timeline; window.__ready = true;
